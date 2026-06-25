@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>PhotoMap</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; overflow: hidden; height: 100dvh; }
+
+#map { width: 100%; height: 100dvh; }
+
+#capture-btn {
+  position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%);
+  width: 64px; height: 64px; border-radius: 50%; border: 4px solid #fff;
+  background: #4A90D9; color: #fff; font-size: 28px; cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.3); z-index: 1000;
+  display: flex; align-items: center; justify-content: center;
+}
+#capture-btn:active { background: #357ABD; }
+
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+  z-index: 2000; display: none; align-items: center; justify-content: center;
+}
+.modal-overlay.active { display: flex; }
+.modal {
+  background: #fff; border-radius: 16px; width: 90%; max-width: 400px;
+  max-height: 85dvh; overflow-y: auto; padding: 20px;
+}
+
+#upload-modal img { width: 100%; border-radius: 8px; margin-bottom: 12px; }
+#upload-modal textarea {
+  width: 100%; border: 1px solid #ddd; border-radius: 8px; padding: 10px;
+  font-size: 14px; resize: none; height: 80px; font-family: inherit;
+}
+.modal-actions { display: flex; gap: 10px; margin-top: 14px; }
+.modal-actions button {
+  flex: 1; padding: 12px; border: none; border-radius: 8px; font-size: 15px;
+  font-weight: 600; cursor: pointer;
+}
+.btn-cancel { background: #eee; color: #333; }
+.btn-save { background: #4A90D9; color: #fff; }
+.btn-save:disabled { background: #ccc; }
+
+#detail-modal .photo-item { margin-bottom: 16px; border-bottom: 1px solid #eee; padding-bottom: 12px; }
+#detail-modal .photo-item:last-child { border-bottom: none; }
+#detail-modal .photo-item img { width: 100%; border-radius: 8px; }
+#detail-modal .photo-comment { color: #555; font-size: 14px; margin-top: 6px; }
+#detail-modal .photo-date { color: #999; font-size: 12px; margin-top: 4px; }
+#detail-modal .detail-header {
+  display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;
+}
+#detail-modal .detail-header h3 { font-size: 17px; }
+#detail-modal .close-btn {
+  background: none; border: none; font-size: 24px; cursor: pointer; color: #999;
+}
+.photo-actions { display: flex; gap: 8px; margin-top: 6px; }
+.photo-actions button {
+  padding: 4px 10px; border: 1px solid #ddd; border-radius: 6px;
+  background: #fff; font-size: 12px; cursor: pointer; color: #666;
+}
+.photo-actions button.delete-btn { color: #e74c3c; border-color: #e74c3c; }
+
+#loading {
+  position: fixed; inset: 0; background: #fff; z-index: 9999;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+#loading .spinner {
+  width: 40px; height: 40px; border: 4px solid #eee; border-top-color: #4A90D9;
+  border-radius: 50%; animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+#loading p { margin-top: 12px; color: #666; font-size: 14px; }
+
+.toast {
+  position: fixed; bottom: 110px; left: 50%; transform: translateX(-50%);
+  background: #333; color: #fff; padding: 10px 20px; border-radius: 20px;
+  font-size: 14px; z-index: 3000; opacity: 0; transition: opacity 0.3s;
+}
+.toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div id="loading">
+  <div class="spinner"></div>
+  <p>지도를 불러오는 중...</p>
+</div>
+
+<div id="map"></div>
+
+<button id="capture-btn" title="사진 촬영">📷</button>
+<input type="file" id="file-input" accept="image/*" capture="environment" style="display:none">
+
+<div class="modal-overlay" id="upload-overlay">
+  <div class="modal" id="upload-modal">
+    <img id="preview-img" src="" alt="미리보기">
+    <textarea id="comment-input" placeholder="코멘트를 입력하세요 (선택)"></textarea>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeUpload()">취소</button>
+      <button class="btn-save" id="save-btn" onclick="savePhoto()">저장</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="detail-overlay" onclick="if(event.target===this)closeDetail()">
+  <div class="modal" id="detail-modal">
+    <div class="detail-header">
+      <h3 id="detail-title">사진 목록</h3>
+      <button class="close-btn" onclick="closeDetail()">&times;</button>
+    </div>
+    <div id="detail-list"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=14b1112c9e66f18db1c55dfb1ead3db3&autoload=false"></script>
+<script>
+const API_BASE = window.location.origin;
+let map, markers = [], currentPosition = null, pendingFile = null;
+
+function closeUpload() {
+  document.getElementById('upload-overlay').classList.remove('active');
+  pendingFile = null;
+}
+function closeDetail() {
+  document.getElementById('detail-overlay').classList.remove('active');
+}
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2000);
+}
+
+kakao.maps.load(function() {
+  const container = document.getElementById('map');
+  map = new kakao.maps.Map(container, {
+    center: new kakao.maps.LatLng(37.5665, 126.978), level: 5
+  });
+
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(function(pos) {
+      currentPosition = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      map.setCenter(new kakao.maps.LatLng(currentPosition.lat, currentPosition.lng));
+    }, function() {
+      showToast('위치 정보를 가져올 수 없습니다');
+    }, { enableHighAccuracy: true });
+  }
+
+  document.getElementById('loading').style.display = 'none';
+  loadPhotos();
+});
+
+document.getElementById('capture-btn').addEventListener('click', function() {
+  if (!currentPosition) {
+    navigator.geolocation.getCurrentPosition(function(pos) {
+      currentPosition = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      document.getElementById('file-input').click();
+    }, function() { showToast('위치 정보를 켜주세요'); }, { enableHighAccuracy: true });
+  } else {
+    navigator.geolocation.getCurrentPosition(function(pos) {
+      currentPosition = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    }, null, { enableHighAccuracy: true });
+    document.getElementById('file-input').click();
+  }
+});
+
+document.getElementById('file-input').addEventListener('change', function(e) {
+  var file = e.target.files[0];
+  if (!file) return;
+  pendingFile = file;
+  var reader = new FileReader();
+  reader.onload = function(ev) {
+    document.getElementById('preview-img').src = ev.target.result;
+    document.getElementById('comment-input').value = '';
+    document.getElementById('upload-overlay').classList.add('active');
+  };
+  reader.readAsDataURL(file);
+  e.target.value = '';
+});
+
+function savePhoto() {
+  if (!pendingFile || !currentPosition) return;
+  var btn = document.getElementById('save-btn');
+  btn.disabled = true;
+  btn.textContent = '저장 중...';
+
+  var formData = new FormData();
+  formData.append('photo', pendingFile);
+  formData.append('lat', currentPosition.lat);
+  formData.append('lng', currentPosition.lng);
+  formData.append('comment', document.getElementById('comment-input').value.trim());
+
+  fetch(API_BASE + '/api/photos', { method: 'POST', body: formData })
+    .then(function(r) { return r.json(); })
+    .then(function() {
+      closeUpload();
+      showToast('저장되었습니다!');
+      loadPhotos();
+    })
+    .catch(function(err) {
+      showToast('저장 실패: ' + err.message);
+    })
+    .finally(function() {
+      btn.disabled = false;
+      btn.textContent = '저장';
+    });
+}
+
+function loadPhotos() {
+  fetch(API_BASE + '/api/photos')
+    .then(function(r) { return r.json(); })
+    .then(function(photos) {
+      markers.forEach(function(m) { m.setMap(null); });
+      markers = [];
+
+      var groups = {};
+      photos.forEach(function(p) {
+        var key = p.lat.toFixed(4) + ',' + p.lng.toFixed(4);
+        if (!groups[key]) groups[key] = [];
+        groups[key].push(p);
+      });
+
+      Object.keys(groups).forEach(function(key) {
+        var photos = groups[key];
+        var parts = key.split(',');
+        var lat = parseFloat(parts[0]), lng = parseFloat(parts[1]);
+        var position = new kakao.maps.LatLng(lat, lng);
+
+        var content = document.createElement('div');
+        content.style.cssText = 'background:#4A90D9;color:#fff;border-radius:20px;padding:4px 10px;font-size:13px;font-weight:600;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.3);cursor:pointer;';
+        content.textContent = '📷 ' + photos.length;
+        content.addEventListener('click', function() { showDetail(photos); });
+
+        var overlay = new kakao.maps.CustomOverlay({
+          position: position, content: content, yAnchor: 1.3
+        });
+        overlay.setMap(map);
+        markers.push(overlay);
+      });
+    });
+}
+
+function showDetail(photos) {
+  var list = document.getElementById('detail-list');
+  document.getElementById('detail-title').textContent = '사진 ' + photos.length + '장';
+  list.innerHTML = photos.map(function(p) {
+    return '<div class="photo-item">' +
+      '<img src="/uploads/' + p.filename + '" alt="사진" loading="lazy">' +
+      (p.comment ? '<div class="photo-comment">' + escapeHtml(p.comment) + '</div>' : '') +
+      '<div class="photo-date">' + new Date(p.created_at).toLocaleString('ko-KR') + '</div>' +
+      '<div class="photo-actions"><button class="delete-btn" onclick="deletePhoto(' + p.id + ')">삭제</button></div>' +
+      '</div>';
+  }).join('');
+  document.getElementById('detail-overlay').classList.add('active');
+}
+
+function escapeHtml(text) {
+  var d = document.createElement('div');
+  d.textContent = text;
+  return d.innerHTML;
+}
+
+function deletePhoto(id) {
+  if (!confirm('이 사진을 삭제할까요?')) return;
+  fetch(API_BASE + '/api/photos/' + id, { method: 'DELETE' })
+    .then(function() {
+      closeDetail();
+      showToast('삭제되었습니다');
+      loadPhotos();
+    })
+    .catch(function(err) { showToast('삭제 실패: ' + err.message); });
+}
+</script>
+</body>
+</html>
